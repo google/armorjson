@@ -1,0 +1,594 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Tests for orjson memory safety, reentrancy, and adversarial edge cases."""
+
+import builtins
+import dataclasses
+import datetime
+import json
+import sys
+import sysconfig
+import unittest
+import safe_orjson as orjson
+
+
+class Item:
+
+  def __init__(self, val):
+    self.val = val
+
+
+class SafetyTest(unittest.TestCase):
+
+  def test_reentrant_list_clear(self):
+    lst = [Item(1), Item(2), Item(3)]
+
+    def default(obj):
+      if isinstance(obj, Item):
+        lst.clear()
+        return obj.val
+      raise TypeError
+
+    res = orjson.dumps(lst, default=default)
+    self.assertEqual(res, b"[1,2,3]")
+
+  def test_reentrant_list_mutation(self):
+    lst = [Item(1), Item(2), Item(3)]
+
+    def default(obj):
+      if isinstance(obj, Item):
+        lst[0] = None
+        lst[1] = None
+        lst[2] = None
+        return obj.val
+      raise TypeError
+
+    res = orjson.dumps(lst, default=default)
+    self.assertEqual(res, b"[1,2,3]")
+
+  def test_reentrant_dict_clear(self):
+    d = {"a": Item(1), "b": Item(2), "c": Item(3)}
+
+    def default(obj):
+      if isinstance(obj, Item):
+        d.clear()
+        d["new_key"] = "new_val"
+        return obj.val
+      raise TypeError
+
+    res = orjson.dumps(d, default=default)
+    self.assertEqual(res, b'{"a":1,"b":2,"c":3}')
+
+  def test_reentrant_dict_pop_replace(self):
+    d = {"a": Item(1), "b": Item(2), "c": Item(3)}
+
+    def default(obj):
+      if isinstance(obj, Item):
+        if "b" in d:
+          del d["b"]
+          d["z"] = "mutated"
+        return obj.val
+      raise TypeError
+
+    res = orjson.dumps(d, default=default)
+    self.assertIn(b'"a":1', res)
+    self.assertIn(b'"b":2', res)
+    self.assertIn(b'"c":3', res)
+
+  def test_reentrant_dict_sorted_keys(self):
+    d = {"z": Item(1), "a": Item(2)}
+
+    def default(obj):
+      if isinstance(obj, Item):
+        d.clear()
+        return obj.val
+      raise TypeError
+
+    res = orjson.dumps(d, default=default, option=orjson.OPT_SORT_KEYS)
+    self.assertEqual(res, b'{"a":2,"z":1}')
+
+  def test_unicode_allocation_roundtrip(self):
+    large_str = "x" * 100_000
+    serialized = orjson.dumps(large_str)
+    deserialized = orjson.loads(serialized)
+    self.assertEqual(deserialized, large_str)
+
+    large_unicode = "你好世界🌟" * 10_000
+    serialized_u = orjson.dumps(large_unicode)
+    deserialized_u = orjson.loads(serialized_u)
+    self.assertEqual(deserialized_u, large_unicode)
+
+  def test_vuln1_heap_overflow_shallow_json(self):
+    lengths = (
+        1007,
+        881,
+        770,
+        674,
+        589,
+        515,
+        450,
+        394,
+        344,
+        301,
+        263,
+        229,
+        200,
+        175,
+        153,
+        133,
+        116,
+        101,
+        88,
+        77,
+    )
+    values = ["a" * length for length in lengths]
+    values.extend([1_000_000_000_000_000] * 34)
+    payload = json.dumps(
+        {"request_payload": values},
+        separators=(",", ":"),
+    ).encode("ascii")
+    self.assertLen(payload, 8119)
+    result = orjson.dumps(orjson.loads(payload))
+    self.assertEqual(result, payload)
+
+  def test_vuln2_heap_overflow_closing_nested_arrays(self):
+    chain = b"[" * 252 + b"0" + b"]" * 252
+    payload = b'{"request_payload":[' + b",".join([chain] * 8) + b"]}"
+    self.assertLen(payload, 4069)
+    result = orjson.dumps(orjson.loads(payload))
+    self.assertLen(result, 4069)
+
+  def test_vuln3_key_cache_collision_and_poisoning(self):
+    policy_field = "api_key_upload_not_allowed"
+    trusted_policy = b'{"api_key_upload_not_allowed":true}'
+    self.assertEqual(orjson.loads(trusted_policy), {policy_field: True})
+
+    attacker_request = b'{"metadata":{"metadata_7669":0,"O_zW0Bg8":0}}'
+    request = orjson.loads(attacker_request)
+    self.assertIn("metadata", request)
+
+    policy = orjson.loads(trusted_policy)
+    self.assertEqual(policy, {policy_field: True})
+
+    payload = b'{"api_key_upload_not_allowed":false,"O_zW0Bg8":true}'
+    self.assertEqual(
+        orjson.loads(payload),
+        {
+            "api_key_upload_not_allowed": False,
+            "O_zW0Bg8": True,
+        },
+    )
+
+  def test_vuln4_duplicate_long_keys_memory_leak(self):
+    for key_length in (64, 65):
+      duplicates = 100
+      member = b'"' + b"a" * key_length + b'":0'
+      payload = b"{" + (member + b",") * (duplicates - 1) + member + b"}"
+      res = orjson.loads(payload)
+      self.assertLen(res, 1)
+      self.assertEqual(res["a" * key_length], 0)
+
+  def test_vuln5_serialized_outputs_backing_allocations(self):
+    count = 1000
+    request = b"[" + b"null," * (count - 1) + b"null]"
+    records = orjson.loads(request)
+    outputs = [orjson.dumps(record) for record in records]
+    self.assertLen(outputs, count)
+    for out in outputs:
+      self.assertEqual(out, b"null")
+
+  def test_vuln6_duplicate_keys_presize_dict(self):
+    count = 1000
+    member = b'"":0'
+    payload = b"{" + (member + b",") * (count - 1) + member + b"}"
+    actual = orjson.loads(payload)
+    self.assertLen(actual, 1)
+    self.assertEqual(actual[""], 0)
+
+  def test_vuln7_valid_json_whitespace_not_rejected_as_oom(self):
+    payload1 = b'{  "items":[' + b"0," * 936 + b"0]}"
+    self.assertLen(payload1, 1887)
+    res1 = orjson.loads(payload1)
+    self.assertLen(res1["items"], 937)
+
+    payload2 = b"[  " + b"0," * 938 + b"0]"
+    self.assertLen(payload2, 1881)
+    res2 = orjson.loads(payload2)
+    self.assertLen(res2, 939)
+
+  def test_deep_nesting_limits(self):
+    # Deserializer recursion limit (1024)
+    valid_nested = b"[" * 1024 + b"1" + b"]" * 1024
+    res = orjson.loads(valid_nested)
+    cur = res
+    for _ in range(1024):
+      self.assertIsInstance(cur, list)
+      cur = cur[0]
+    self.assertEqual(cur, 1)
+
+    exceeded_nested = b"[" * 1025 + b"1" + b"]" * 1025
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(exceeded_nested)
+
+    # Serializer recursion limit (255)
+    cur = 1
+    for _ in range(255):
+      cur = [cur]
+    dumped = orjson.dumps(cur)
+    self.assertTrue(dumped.startswith(b"[" * 255))
+
+    cur_256 = [cur]
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(cur_256)
+
+  def test_huge_arbitrary_precision_integers(self):
+    # Test up to CPython max str digits limit in loads
+    huge_int_str = "9" * 4000
+    res = orjson.loads(huge_int_str)
+    self.assertEqual(res, int(huge_int_str))
+
+    huge_neg_str = "-" + "8" * 4000
+    res_neg = orjson.loads(huge_neg_str)
+    self.assertEqual(res_neg, int(huge_neg_str))
+
+    # Dumps of integers exceeding 64 bits properly raises JSONEncodeError
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(res)
+
+    # 64-bit int boundaries for dumps
+    self.assertEqual(
+        orjson.dumps(18446744073709551615), b"18446744073709551615"
+    )
+    self.assertEqual(
+        orjson.dumps(-9223372036854775808), b"-9223372036854775808"
+    )
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(18446744073709551616)
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(-9223372036854775809)
+
+  def test_strict_integer_bounds(self):
+    # 2^53 - 1 = 9007199254740991
+    max_53 = 9007199254740991
+    self.assertEqual(
+        orjson.dumps(max_53, option=orjson.OPT_STRICT_INTEGER),
+        b"9007199254740991",
+    )
+    self.assertEqual(
+        orjson.dumps(-max_53, option=orjson.OPT_STRICT_INTEGER),
+        b"-9007199254740991",
+    )
+
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(max_53 + 1, option=orjson.OPT_STRICT_INTEGER)
+
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(-(max_53 + 1), option=orjson.OPT_STRICT_INTEGER)
+
+  def test_float_extremes(self):
+    # Float overflow (> 1.7976931348623157e+308)
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads("1e309")
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads("-1e309")
+
+    # Min positive float
+    min_float = 5e-324
+    self.assertEqual(orjson.loads("5e-324"), min_float)
+
+    # Negative zero float
+    self.assertEqual(orjson.dumps(-0.0), b"-0.0")
+    self.assertEqual(orjson.loads("-0.0"), -0.0)
+
+    # Infinity and NaN serialization to null
+    self.assertEqual(orjson.dumps(float("inf")), b"null")
+    self.assertEqual(orjson.dumps(float("-inf")), b"null")
+    self.assertEqual(orjson.dumps(float("nan")), b"null")
+
+  def test_invalid_number_syntax(self):
+    invalid_numbers = [
+        "0123",
+        "-0123",
+        "00",
+        "+1",
+        "1.",
+        ".1",
+        "1e",
+        "1e+",
+        "1e-",
+        "--1",
+        "1..0",
+        "1e1.0",
+        "- 1",
+        "0x12",
+    ]
+    for num in invalid_numbers:
+      with self.assertRaises(orjson.JSONDecodeError, msg=f"Should fail: {num}"):
+        orjson.loads(num)
+
+  def test_unicode_and_surrogates_edge_cases(self):
+    # Lone surrogates
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\ud800"')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\udfff"')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\udc00"')
+
+    # Incomplete surrogate pair
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\ud83d\u0020"')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\ud83d"')
+
+    # Valid surrogate pair
+    self.assertEqual(orjson.loads(r'"\ud83d\ude00"'), "😀")
+
+    # Embedded NUL character
+    self.assertEqual(orjson.loads(r'"hello\u0000world"'), "hello\x00world")
+    self.assertEqual(
+        orjson.dumps("hello\x00world"),
+        b'"hello\\u0000world"',
+    )
+
+    # Incomplete escape sequences
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\u12"')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\"')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(r'"\x41"')
+
+  def test_unquoted_and_trailing_data(self):
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(b'{"a": 1} trailing')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(b"[] []")
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(b"true false")
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(b'{"a": 1,}')
+    with self.assertRaises(orjson.JSONDecodeError):
+      orjson.loads(b"[1, 2,]")
+
+  def test_sliced_memoryview_and_bytearray(self):
+    buf = bytearray(b'prefix{"item": 42}suffix')
+    mv = memoryview(buf)[6:18]
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+      # bytearray and memoryview are rejected on free-threaded builds.
+      with self.assertRaises(orjson.JSONDecodeError):
+        orjson.loads(mv)
+      with self.assertRaises(orjson.JSONDecodeError):
+        orjson.loads(buf[6:18])
+      ro = memoryview(bytes(buf))[6:18]
+      with self.assertRaises(orjson.JSONDecodeError):
+        orjson.loads(ro)
+      return
+    self.assertEqual(orjson.loads(mv), {"item": 42})
+    self.assertEqual(orjson.loads(buf[6:18]), {"item": 42})
+
+  def test_circular_reference(self):
+    lst = []
+    lst.append(lst)
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(lst)
+
+    d = {}
+    d["self"] = d
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(d)
+
+  def test_restart_after_partial_fast_serialization(self):
+    # The serializer first walks builtin containers without snapshots and starts
+    # over with snapshots at the first value that could run Python code. The
+    # output must not contain anything from the abandoned pass.
+
+    @dataclasses.dataclass
+    class Point:
+      x: int
+
+    records = [
+        {"name": f"r{i}", "tags": ["a", "b"], "n": i} for i in range(100)
+    ]
+    expected = json.dumps(records, separators=(",", ":"))[:-1]
+    self.assertEqual(
+        orjson.dumps(records + [Point(1)]),
+        (expected + ',{"x":1}]').encode(),
+    )
+    # Non-str keys also leave the fast path.
+    self.assertEqual(
+        orjson.dumps(
+            [{"a": 1}] * 40 + [{1: 2}], option=orjson.OPT_NON_STR_KEYS
+        ),
+        b"[" + b'{"a":1},' * 40 + b'{"1":2}]',
+    )
+    # Repeated key objects (served from the encoded-key cache) with indentation.
+    self.assertEqual(
+        orjson.dumps([{"k": i} for i in range(40)], option=orjson.OPT_INDENT_2),
+        json.dumps([{"k": i} for i in range(40)], indent=2).encode(),
+    )
+
+  def test_key_cache_hash_collisions(self):
+    # The key cache hashes a key's length and its first and last 8 bytes, so
+    # these keys all collide (and land in the same slot). Hits are confirmed by
+    # comparing the whole key: every key must come back as itself.
+    keys = [f"prefix__{i:04d}__suffix" for i in range(300)]
+    payload = orjson.dumps([{k: i} for i, k in enumerate(keys)] * 2)
+    loaded = orjson.loads(payload)
+    for i, k in enumerate(keys * 2):
+      self.assertEqual(loaded[i], {k: i % len(keys)})
+    # Interleave colliding keys within one object, and repeat them.
+    obj = {k: i for i, k in enumerate(keys)}
+    self.assertEqual(orjson.loads(orjson.dumps([obj, obj])), [obj, obj])
+    # A key longer than the cache limit next to its 64-byte prefix.
+    long_key = "k" * 65
+    self.assertEqual(
+        orjson.loads(orjson.dumps({long_key: 1, long_key[:64]: 2})),
+        {long_key: 1, long_key[:64]: 2},
+    )
+
+  def test_large_dictionary_key_scaling(self):
+    d = {f"k_{i}": i for i in range(10_000)}
+    data = orjson.dumps(d)
+    loaded = orjson.loads(data)
+    self.assertLen(loaded, 10_000)
+    self.assertEqual(loaded["k_9999"], 9999)
+
+  def test_no_default_attribute_access_frees_parent_list(self):
+    # Without `default`, dataclass field access still runs Python code. Freeing
+    # the list being traversed from there must not cause a use-after-free.
+    outer = []
+
+    @dataclasses.dataclass
+    class Evil:
+      x: int
+
+      def __getattribute__(self, name):
+        if name == "x":
+          outer.clear()
+        return object.__getattribute__(self, name)
+
+    outer.append([Evil(1), "pad" * 100, Evil(2)])
+    self.assertEqual(
+        orjson.dumps(outer),
+        b'[[{"x":1},"' + b"pad" * 100 + b'",{"x":2}]]',
+    )
+
+  def test_no_default_attribute_access_shrinks_list(self):
+    lst = []
+
+    @dataclasses.dataclass
+    class Evil:
+      x: int
+
+      def __getattribute__(self, name):
+        if name == "x":
+          del lst[1:]
+        return object.__getattribute__(self, name)
+
+    lst.extend([Evil(1), Evil(2), "a" * 1000, 3])
+    # GIL builds traverse the live list and stop at its new length;
+    # free-threaded builds serialize a snapshot taken before Python code ran.
+    self.assertIn(
+        orjson.dumps(lst),
+        (b'[{"x":1}]', b'[{"x":1},{"x":2},"' + b"a" * 1000 + b'",3]'),
+    )
+
+  def test_no_default_utcoffset_mutates_parent_dict(self):
+    d = {}
+
+    class EvilTz(datetime.tzinfo):
+
+      def utcoffset(self, dt):
+        d.clear()
+        d.update({f"k{i}": [i] * 10 for i in range(64)})
+        return datetime.timedelta(0)
+
+      def dst(self, dt):
+        return datetime.timedelta(0)
+
+      def tzname(self, dt):
+        return "UTC"
+
+    d["a"] = datetime.datetime(2020, 1, 1, tzinfo=EvilTz())
+    d["b"] = ["x" * 100]
+    # Iteration order after mutation is unspecified; the output must just be
+    # well-formed and the process must not crash.
+    loaded = orjson.loads(orjson.dumps(d))
+    self.assertIsInstance(loaded, dict)
+
+  def test_lone_surrogate_str_raises_without_corrupting_state(self):
+    for obj in ("\ud800", ["\ud800", -1], [-1, "\udfff"], {"\ud800": 1}):
+      with self.assertRaises(orjson.JSONEncodeError, msg=repr(obj)):
+        orjson.dumps(obj)
+      # No exception may be left pending: later conversions of -1 (whose C API
+      # error sentinel is -1) must still succeed.
+      self.assertEqual(
+          orjson.dumps([-1, 2**64 - 1]), b"[-1,18446744073709551615]"
+      )
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps({"\ud800": 1}, option=orjson.OPT_SORT_KEYS)
+
+
+@unittest.skipIf(sys.version_info < (3, 15), "frozendict requires Python 3.15+")
+class FrozenDictSafetyTest(unittest.TestCase):
+
+  def setUp(self):
+    super().setUp()
+    self.frozendict_cls = getattr(builtins, "frozendict")
+
+  def test_empty(self):
+    self.assertEqual(orjson.dumps(self.frozendict_cls()), b"{}")
+
+  def test_indent_and_sort_keys(self):
+    self.assertEqual(
+        orjson.dumps(
+            self.frozendict_cls({"b": 1, "a": self.frozendict_cls()}),
+            option=orjson.OPT_INDENT_2 | orjson.OPT_SORT_KEYS,
+        ),
+        b'{\n  "a": {},\n  "b": 1\n}',
+    )
+
+  def test_reentrant_outer_dict_clear(self):
+    outer = {"fd": self.frozendict_cls({"k": Item(1)}), "b": Item(2)}
+
+    def default(obj):
+      if isinstance(obj, Item):
+        outer.clear()
+        return obj.val
+      raise TypeError
+
+    self.assertEqual(
+        orjson.dumps(outer, default=default), b'{"fd":{"k":1},"b":2}'
+    )
+
+  def test_recursion_limit(self):
+    cur = 1
+    for _ in range(255):
+      cur = self.frozendict_cls({"k": cur})
+    self.assertTrue(orjson.dumps(cur).startswith(b'{"k":' * 255))
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps(self.frozendict_cls({"k": cur}))
+
+  def test_non_str_key_mutates_parent_dict(self):
+    d = {}
+
+    class EvilTz(datetime.tzinfo):
+
+      def utcoffset(self, dt):
+        d.clear()
+        d.update({f"k{i}": i for i in range(64)})
+        return datetime.timedelta(0)
+
+      def dst(self, dt):
+        return datetime.timedelta(0)
+
+      def tzname(self, dt):
+        return "UTC"
+
+    d["fd"] = self.frozendict_cls(
+        {datetime.datetime(2020, 1, 1, tzinfo=EvilTz()): 1}
+    )
+    d["b"] = ["x" * 100]
+    loaded = orjson.loads(
+        orjson.dumps(d, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SORT_KEYS)
+    )
+    self.assertIsInstance(loaded, dict)
+
+
+if __name__ == "__main__":
+  unittest.main()
