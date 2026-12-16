@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# SPDX-License-Identifier: Apache-2.0
+# Alternatively, this file may be used under the terms of the MIT License
+# (see LICENSE-MIT).
+#
+# SPDX-License-Identifier: Apache-2.0 OR MIT
 
 import json
 from collections.abc import Callable
