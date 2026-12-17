@@ -1,14 +1,14 @@
 [package]
-name = "safe-orjson"
-version = "0.1.0"
+name = "armorjson"
+version = "0.0.1"
 edition = "2021"
 description = "100% safe Rust rewrite of the orjson Python JSON library"
-repository = "https://github.com/google/safe-orjson"
+repository = "https://github.com/google/armorjson"
 license = "MPL-2.0 AND (Apache-2.0 OR MIT)"
 readme = "README.md"
 
 [lib]
-name = "safe_orjson"
+name = "armorjson"
 crate-type = ["cdylib"]
 
 [features]

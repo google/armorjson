@@ -26,7 +26,7 @@ import json
 import sys
 import sysconfig
 import unittest
-import safe_orjson as orjson
+import armorjson as orjson
 
 
 class Item:

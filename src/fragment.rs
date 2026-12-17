@@ -9,7 +9,7 @@
 use pyo3::prelude::*;
 
 #[derive(Clone)]
-#[pyclass(module = "safe_orjson", unsendable, from_py_object)]
+#[pyclass(module = "armorjson", unsendable, from_py_object)]
 pub struct Fragment {
     pub contents: Py<PyAny>,
 }

@@ -1,4 +1,4 @@
-# safe-orjson
+# armorjson
 
 A 100% safe Rust (`#![forbid(unsafe_code)]`) rewrite of the `orjson` Python JSON library, built with PyO3 and `fearless_simd`, with zero `unsafe` Rust and zero C dependencies.
 
@@ -15,7 +15,7 @@ A 100% safe Rust (`#![forbid(unsafe_code)]`) rewrite of the `orjson` Python JSON
 
 ```python
 import datetime
-import safe_orjson  # or: import safe_orjson as orjson
+import armorjson  # or: import armorjson as orjson
 
 data = {
     "type": "job",
@@ -23,15 +23,15 @@ data = {
     "values": [1, 2, 3],
 }
 
-serialized = safe_orjson.dumps(data, option=safe_orjson.OPT_NAIVE_UTC)
-parsed = safe_orjson.loads(serialized)
+serialized = armorjson.dumps(data, option=armorjson.OPT_NAIVE_UTC)
+parsed = armorjson.loads(serialized)
 ```
 
 ## Benchmarks
 
 Compared against Python's standard library `json` module and upstream `orjson`:
 
-| Metric | `safe-orjson` vs `json` | Upstream `orjson` vs `json` | `safe-orjson` vs Upstream `orjson` |
+| Metric | `armorjson` vs `json` | Upstream `orjson` vs `json` | `armorjson` vs Upstream `orjson` |
 | :--- | :--- | :--- | :--- |
 | Deserialization (`loads`) | 2.22x faster | 3.14x faster | 71% of upstream speed |
 | Serialization (`dumps`) | 5.94x faster | 7.82x faster | 76% of upstream speed |

@@ -8,8 +8,8 @@
 
 """100% safe Rust rewrite of the orjson Python JSON library."""
 
-from .safe_orjson import *
-from .safe_orjson import __version__
+from .armorjson import *
+from .armorjson import __version__
 
 __all__ = (
     "__version__",
