@@ -55,19 +55,19 @@ fn dumps<'py>(
 #[pyo3(signature = (obj, /))]
 fn loads<'py>(py: Python<'py>, obj: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     deserialize::deserialize(py, obj, |py| {
-        let orjson_mod = py.import("safe_orjson")?;
+        let orjson_mod = py.import("armorjson")?;
         orjson_mod.getattr("JSONDecodeError")
     })
 }
 
 #[pymodule]
-fn safe_orjson(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn armorjson(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     let loads_fn = wrap_pyfunction!(loads, m)?;
-    loads_fn.setattr("__module__", "safe_orjson")?;
+    loads_fn.setattr("__module__", "armorjson")?;
     m.add_function(loads_fn)?;
 
     let dumps_fn = wrap_pyfunction!(dumps, m)?;
-    dumps_fn.setattr("__module__", "safe_orjson")?;
+    dumps_fn.setattr("__module__", "armorjson")?;
     m.add_function(dumps_fn)?;
 
     m.add_class::<fragment::Fragment>()?;
@@ -77,7 +77,7 @@ fn safe_orjson(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     let builtins = py.import("builtins")?;
     let type_fn = builtins.getattr("type")?;
     let dict = PyDict::new(py);
-    dict.set_item("__module__", "safe_orjson")?;
+    dict.set_item("__module__", "armorjson")?;
     let bases = PyTuple::new(py, &[json_decode_error])?;
     let orjson_decode_error = type_fn.call1(("JSONDecodeError", bases, dict))?;
     m.add("JSONDecodeError", &orjson_decode_error)?;

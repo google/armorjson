@@ -3,8 +3,8 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "safe-orjson"
-version = "0.1.0"
+name = "armorjson"
+version = "0.0.1"
 description = "100% safe Rust rewrite of the orjson Python JSON library"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,13 +27,13 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/google/safe-orjson"
+Repository = "https://github.com/google/armorjson"
 
 [project.optional-dependencies]
 test = ["pytest", "numpy"]
 
 [tool.maturin]
 python-source = "python"
-module-name = "safe_orjson.safe_orjson"
+module-name = "armorjson.armorjson"
 features = ["extension-module"]
 strip = true

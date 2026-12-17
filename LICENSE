@@ -378,12 +378,12 @@ Files Governed by the Apache License, Version 2.0 OR the MIT License
 
 All source files in this repository are governed by the Mozilla Public License,
 Version 2.0 reproduced above (including src/*.rs and
-python/safe_orjson/__init__.py), EXCEPT for the following files, which are
+python/armorjson/__init__.py), EXCEPT for the following files, which are
 dual-licensed under the Apache License, Version 2.0 OR the MIT License, at
 your option:
 
   - build.rs
-  - python/safe_orjson/__init__.pyi
+  - python/armorjson/__init__.pyi
   - tests/safety_test.py
 
 Both the Apache License, Version 2.0 and the MIT License are reproduced in
