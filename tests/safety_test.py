@@ -23,6 +23,7 @@ import builtins
 import dataclasses
 import datetime
 import json
+import struct
 import sys
 import sysconfig
 import unittest
@@ -239,18 +240,49 @@ class SafetyTest(unittest.TestCase):
       orjson.dumps(cur_256)
 
   def test_huge_arbitrary_precision_integers(self):
-    # Test up to CPython max str digits limit in loads
-    huge_int_str = "9" * 4000
-    res = orjson.loads(huge_int_str)
-    self.assertEqual(res, int(huge_int_str))
+    def f64_bits(val: float) -> int:
+      return struct.unpack(">Q", struct.pack(">d", val))[0]
 
-    huge_neg_str = "-" + "8" * 4000
-    res_neg = orjson.loads(huge_neg_str)
-    self.assertEqual(res_neg, int(huge_neg_str))
+    # Exact 64-bit integer boundaries remain int.
+    for raw, expected in (
+        (b"-9223372036854775808", -9223372036854775808),
+        (b"18446744073709551615", 18446744073709551615),
+    ):
+      res = orjson.loads(raw)
+      self.assertIs(type(res), int)
+      self.assertEqual(res, expected)
+
+    # Integers outside i64/u64 but within finite f64 fall back to float,
+    # matching upstream orjson (yyjson) and serde_json.
+    for raw, expected_bits in (
+        (b"-9223372036854775809", 0xC3E0000000000000),
+        (b"18446744073709551616", 0x43F0000000000000),
+        (b"18446744073709551617", 0x43F0000000000000),
+        (b"1" + b"0" * 308, 0x7FE1CCF385EBC8A0),
+        (b"-1" + b"0" * 308, 0xFFE1CCF385EBC8A0),
+    ):
+      res = orjson.loads(raw)
+      self.assertIs(type(res), float, msg=f"Expected float for {raw!r}")
+      self.assertEqual(f64_bits(res), expected_bits, msg=f"Bits for {raw!r}")
+
+    # Integers exceeding finite f64 range are rejected.
+    for raw in (
+        b"1" + b"0" * 309,
+        b"-1" + b"0" * 309,
+        b"2" + b"0" * 308,
+        b"9" * 4000,
+        b"-" + b"8" * 4000,
+        b"9" * 4300,
+        b"9" * 4301,
+    ):
+      with self.assertRaises(
+          orjson.JSONDecodeError, msg=f"Should fail: {raw[:20]!r}"
+      ):
+        orjson.loads(raw)
 
     # Dumps of integers exceeding 64 bits properly raises JSONEncodeError
     with self.assertRaises(orjson.JSONEncodeError):
-      orjson.dumps(res)
+      orjson.dumps(int("9" * 4000))
 
     # 64-bit int boundaries for dumps
     self.assertEqual(
@@ -355,6 +387,32 @@ class SafetyTest(unittest.TestCase):
       orjson.loads(r'"\"')
     with self.assertRaises(orjson.JSONDecodeError):
       orjson.loads(r'"\x41"')
+
+  def test_invalid_utf8_in_strings_and_keys(self):
+    invalid_utf8_payloads = [
+        b'"admin\xff"',  # unescaped bad UTF-8
+        b'"admin\xff\\n"',  # escaped bad UTF-8, prefix
+        b'"admin\\n\xff"',  # escaped bad UTF-8, suffix
+        b'{"a\xff\\u0062":1}',  # escaped bad UTF-8 key
+        b'"\xc3\\n\xa9"',  # UTF-8 split by escape
+        b'"\xc0\xaf\\n"',  # overlong UTF-8, escaped
+        b'"\xed\xa0\x80\\n"',  # raw UTF-8 surrogate, escaped
+        b'"\\\xff"',  # bad byte immediately after backslash
+        b'{"skip":"bad\xff","keep":"ok"}',  # bad UTF-8 in object value
+    ]
+    for payload in invalid_utf8_payloads:
+      with self.assertRaises(
+          orjson.JSONDecodeError, msg=f"Should fail: {payload!r}"
+      ):
+        orjson.loads(payload)
+
+    # Valid UTF-8 mixed with escapes must still decode intact.
+    self.assertEqual(
+        orjson.loads(b'"caf\xc3\xa9\\n\xf0\x9f\x98\x80"'), "café\n😀"
+    )
+    self.assertEqual(
+        orjson.loads(b'{"caf\xc3\xa9\\u0062":1}'), {"caféb": 1}
+    )
 
   def test_unquoted_and_trailing_data(self):
     with self.assertRaises(orjson.JSONDecodeError):

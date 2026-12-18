@@ -368,7 +368,10 @@ where
                 } else {
                     i = bytes.len();
                 }
-                let text = simdutf8::basic::from_utf8(&bytes[char_start..i]).unwrap_or("");
+                let text = match simdutf8::basic::from_utf8(&bytes[char_start..i]) {
+                    Ok(s) => s,
+                    Err(_) => return self.err("invalid utf-8 sequence", start + char_start),
+                };
                 self.scratch.push_str(text);
             }
         }
@@ -590,14 +593,28 @@ where
             if let Some(u) = atoi::atoi::<u64>(num_bytes) {
                 Ok(PyInt::new(self.py, u).into_any())
             } else {
-                // Integers beyond 64 bits (rare): let Python's `int()` parse the digits. The bytes
-                // are ASCII digits with an optional leading '-', validated above.
-                let num_str = simdutf8::basic::from_utf8(num_bytes).unwrap_or("");
-                match self.py.get_type::<PyInt>().call1((num_str,)) {
-                    Ok(int) => Ok(int),
-                    Err(_) => self.err("invalid integer", start),
-                }
+                self.parse_overflow_int(num_bytes, num_digits, start)
             }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(feature = "nightly", optimize(size))]
+    fn parse_overflow_int(
+        &self,
+        num_bytes: &[u8],
+        num_digits: usize,
+        start: usize,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        // Largest finite IEEE-754 f64 (~1.7977e308) has 309 decimal digits.
+        if num_digits > 309 {
+            return self.err("number is infinity when parsed as double", start);
+        }
+        match fast_float2::parse::<f64, _>(num_bytes) {
+            Ok(f) if !f.is_infinite() => Ok(PyFloat::new(self.py, f).into_any()),
+            Ok(_) => self.err("number is infinity when parsed as double", start),
+            Err(_) => self.err("invalid float", start),
         }
     }
 }
