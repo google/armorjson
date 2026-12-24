@@ -22,12 +22,23 @@
 import builtins
 import dataclasses
 import datetime
+import enum
 import json
 import struct
 import sys
 import sysconfig
 import unittest
+import uuid
 import armorjson as orjson
+
+try:
+  import numpy as np
+except ImportError:
+  np = None
+
+
+class Colour(enum.Enum):
+  RED = "red"
 
 
 class Item:
@@ -649,6 +660,126 @@ class FrozenDictSafetyTest(unittest.TestCase):
         orjson.dumps(d, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SORT_KEYS)
     )
     self.assertIsInstance(loaded, dict)
+
+
+class OrjsonCompatibilityTest(unittest.TestCase):
+
+  def test_utc_offset_has_no_hour_24(self):
+    for seconds, expected in (
+        (21570, "+06:00"),
+        (86369, "+23:59"),
+        (86370, "+23:59"),
+        (86399, "+23:59"),
+        (-86399, "-23:59"),
+    ):
+      tz = datetime.timezone(datetime.timedelta(seconds=seconds))
+      self.assertEqual(
+          orjson.dumps(datetime.datetime(2026, 1, 1, tzinfo=tz)),
+          f'"2026-01-01T00:00:00{expected}"'.encode(),
+      )
+
+  def test_enum_and_none_keys(self):
+    class Key(enum.Enum):
+      TEXT = 'a"b'
+      NUMBER = 2
+      NONE = None
+      NESTED = Colour.RED
+      TUPLE = (1, 2)
+
+    for key, expected in (
+        (Colour.RED, b'{"red":1}'),
+        (Key.TEXT, b'{"a\\"b":1}'),
+        (Key.NUMBER, b'{"2":1}'),
+        (Key.NONE, b'{"null":1}'),
+        (Key.NESTED, b'{"red":1}'),
+        (None, b'{"null":1}'),
+    ):
+      for option in (0, orjson.OPT_SORT_KEYS):
+        self.assertEqual(
+            orjson.dumps({key: 1}, option=orjson.OPT_NON_STR_KEYS | option),
+            expected,
+        )
+      with self.assertRaises(orjson.JSONEncodeError):
+        orjson.dumps({key: 1})
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps({Key.TUPLE: 1}, option=orjson.OPT_NON_STR_KEYS)
+
+  def test_enum_key_whose_value_never_ends(self):
+    class Endless:
+      _name_ = _value_ = "x"
+
+      @property
+      def value(self):
+        return self
+
+    for option in (0, orjson.OPT_SORT_KEYS):
+      with self.assertRaises(orjson.JSONEncodeError):
+        orjson.dumps({Endless(): 1}, option=orjson.OPT_NON_STR_KEYS | option)
+
+  def test_non_str_keys_sort_by_what_is_written(self):
+    class Text(str):
+      pass
+
+    class Number(int):
+      pass
+
+    value = {
+        "zz": 0,
+        uuid.UUID(int=0xF << 124): 1,
+        Text("q"): 2,
+        Number(7): 3,
+        float("nan"): 4,
+        Colour.RED: 5,
+        "a": 6,
+        "0": 7,
+        True: 8,
+    }
+    self.assertEqual(
+        orjson.dumps(
+            value, option=orjson.OPT_NON_STR_KEYS | orjson.OPT_SORT_KEYS
+        ),
+        b'{"0":7,"7":3,"a":6,"f0000000-0000-0000-0000-000000000000":1,'
+        b'"null":4,"q":2,"red":5,"true":8,"zz":0}',
+    )
+
+  @unittest.skipIf(np is None, "numpy is not installed")
+  def test_numpy_indent(self):
+    option = orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_INDENT_2
+    for dtype in ("f2", "f4", "f8"):
+      self.assertEqual(
+          orjson.dumps(np.array([[1.5], [2]], dtype=dtype), option=option),
+          b"[\n  [\n    1.5\n  ],\n  [\n    2.0\n  ]\n]",
+      )
+      self.assertEqual(
+          orjson.dumps(np.zeros((1, 0), dtype=dtype), option=option),
+          b"[\n  []\n]",
+      )
+    self.assertEqual(
+        orjson.dumps(
+            {"a": np.array(["2026-01-01"], dtype="M8[s]")}, option=option
+        ),
+        b'{\n  "a": [\n    "2026-01-01T00:00:00"\n  ]\n}',
+    )
+
+  @unittest.skipIf(np is None, "numpy is not installed")
+  def test_numpy_float16_digits(self):
+    option = orjson.OPT_SERIALIZE_NUMPY
+    array = np.array([0.2368, -0.0, np.nan, np.inf], dtype="f2")
+    self.assertEqual(
+        orjson.dumps(array, option=option), b"[0.2368164,-0.0,null,null]"
+    )
+    self.assertEqual(orjson.dumps(array[0], option=option), b"0.2368164")
+
+  @unittest.skipIf(np is None, "numpy is not installed")
+  def test_numpy_datetime64_ignores_passthrough_datetime(self):
+    option = orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_PASSTHROUGH_DATETIME
+    value = np.datetime64("2026-01-01")
+    self.assertEqual(
+        orjson.dumps([value, np.array([value])], option=option),
+        b'["2026-01-01T00:00:00",["2026-01-01T00:00:00"]]',
+    )
+    with self.assertRaises(orjson.JSONEncodeError):
+      orjson.dumps([value, datetime.datetime(2026, 1, 1)], option=option)
 
 
 if __name__ == "__main__":

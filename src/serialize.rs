@@ -501,52 +501,23 @@ impl<'py> Serializer<'py> {
         Ok(())
     }
 
-    /// Returns the string `key` sorts by under `OPT_SORT_KEYS`.
+    /// Returns the string `key` sorts by under `OPT_SORT_KEYS`: the one that is written for it.
     #[cfg_attr(feature = "nightly", optimize(size))]
-    fn key_to_cow<'a>(&self, key: &'a Bound<'py, PyAny>) -> PyResult<Cow<'a, str>> {
+    fn key_to_cow<'a>(&mut self, key: &'a Bound<'py, PyAny>) -> PyResult<Cow<'a, str>> {
         if let Ok(s) = key.cast_exact::<PyString>() {
             return Ok(s.to_str().map(Cow::Borrowed).unwrap_or(Cow::Borrowed("")));
         }
-        if let Some(b) = exact::<PyBool>(key.as_borrowed()) {
-            let s = core::hint::select_unpredictable(b.is_true(), "true", "false");
-            return Ok(Cow::Borrowed(s));
+        let key = &enum_key_value(key)?;
+        if let Ok(s) = key.cast::<PyString>() {
+            return Ok(Cow::Owned(s.to_str().unwrap_or("").to_owned()));
         }
-        if let Some(int) = exact::<PyInt>(key.as_borrowed()) {
-            return Ok(if let Ok(val) = int.extract::<i64>() {
-                Cow::Owned(val.to_string())
-            } else if let Ok(val) = int.extract::<u64>() {
-                Cow::Owned(val.to_string())
-            } else {
-                Cow::Borrowed("")
-            });
-        }
-        if let Some(float) = exact::<PyFloat>(key.as_borrowed()) {
-            let mut buf = Vec::new();
-            write_float_bytes(zmij::Buffer::new().format_finite(float.value()), &mut buf);
-            return Ok(Cow::Owned(String::from_utf8(buf).unwrap_or_default()));
-        }
-        let mut b = Vec::new();
-        if let Ok(dt) = key.cast::<PyDateTime>() {
-            datetime::write_datetime(
-                dt,
-                self.opts & OPT_NAIVE_UTC != 0,
-                self.opts & OPT_UTC_Z != 0,
-                self.opts & OPT_OMIT_MICROSECONDS != 0,
-                &mut b,
-            )?;
-        } else if let Ok(d) = key.cast::<PyDate>() {
-            datetime::write_date(d, &mut b);
-        } else if let Ok(t) = key.cast::<PyTime>() {
-            datetime::write_time(
-                t,
-                self.opts & OPT_OMIT_MICROSECONDS != 0,
-                self.opts & OPT_UTC_Z != 0,
-                &mut b,
-            )?;
-        } else {
-            return Ok(Cow::Borrowed(""));
-        }
-        Ok(Cow::Owned(String::from_utf8(b).unwrap_or_default()))
+        // The text of the other types needs no escapes, so it is what stands between the quotes.
+        let buf = core::mem::take(&mut self.buf);
+        let res = self.serialize_key(key);
+        let written = core::mem::replace(&mut self.buf, buf);
+        res?;
+        let written = String::from_utf8(written).unwrap_or_default();
+        Ok(Cow::Owned(written.trim_matches('"').to_owned()))
     }
 
     fn serialize_key(&mut self, k: &Bound<'py, PyAny>) -> PyResult<()> {
@@ -561,7 +532,11 @@ impl<'py> Serializer<'py> {
         }
 
         if self.opts & OPT_NON_STR_KEYS != 0 {
-            let bound = k;
+            let bound = &enum_key_value(k)?;
+            if bound.is_none() {
+                self.buf.extend_from_slice(b"\"null\"");
+                return Ok(());
+            }
             if let Ok(b) = bound.cast::<PyBool>() {
                 self.buf.extend_from_slice(core::hint::select_unpredictable(
                     b.is_true(),
@@ -665,51 +640,62 @@ impl<'py> Serializer<'py> {
         cold_err("Dict key must be str")
     }
 
+    /// Serializes the nested lists of a NumPy array, and each of its elements with `leaf`.
     #[cfg_attr(feature = "nightly", optimize(size))]
-    fn serialize_numpy_datetime_list(&mut self, obj: &Bound<'py, PyAny>) -> PyResult<()> {
-        if let Ok(list) = obj.cast::<PyList>() {
-            self.buf.push(b'[');
-            for (i, item) in list.iter().enumerate() {
-                if i > 0 {
-                    self.buf.push(b',');
-                }
-                self.serialize_numpy_datetime_list(&item)?;
-            }
-            self.buf.push(b']');
+    fn serialize_numpy_list(
+        &mut self,
+        obj: &Bound<'py, PyAny>,
+        leaf: fn(&mut Self, &Bound<'py, PyAny>) -> PyResult<()>,
+    ) -> PyResult<()> {
+        let Ok(list) = obj.cast::<PyList>() else {
+            return leaf(self, obj);
+        };
+        if list.is_empty() {
+            self.buf.extend_from_slice(b"[]");
             return Ok(());
         }
-        if obj.is_instance_of::<PyDate>() {
-            return self.serialize(obj);
+        self.depth += 1;
+        self.buf.push(b'[');
+        for (i, item) in list.iter().enumerate() {
+            if i > 0 {
+                self.buf.push(b',');
+            }
+            self.indent();
+            self.serialize_numpy_list(&item, leaf)?;
         }
-        cold_err("unrepresentable numpy.datetime64")
+        self.indent_close();
+        self.buf.push(b']');
+        self.depth -= 1;
+        Ok(())
     }
 
+    /// Serializes the `datetime` of a `numpy.datetime64`, which `OPT_PASSTHROUGH_DATETIME` does
+    /// not apply to.
+    #[cfg_attr(feature = "nightly", optimize(size))]
+    fn serialize_numpy_datetime(&mut self, obj: &Bound<'py, PyAny>) -> PyResult<()> {
+        if !obj.is_instance_of::<PyDate>() {
+            return cold_err("unrepresentable numpy.datetime64");
+        }
+        let opts = self.opts;
+        self.opts &= !OPT_PASSTHROUGH_DATETIME;
+        let res = self.serialize(obj);
+        self.opts = opts;
+        res
+    }
+
+    /// Serializes a float with the fewest digits that give the same `f32`.
     #[cfg_attr(feature = "nightly", optimize(size))]
     fn serialize_numpy_f32(&mut self, obj: &Bound<'py, PyAny>) -> PyResult<()> {
-        if let Ok(list) = obj.cast::<PyList>() {
-            self.buf.push(b'[');
-            for (i, item) in list.iter().enumerate() {
-                if i > 0 {
-                    self.buf.push(b',');
-                }
-                self.serialize_numpy_f32(&item)?;
-            }
-            self.buf.push(b']');
-            return Ok(());
+        let val = obj.extract::<f64>()? as f32;
+        if val.is_nan() || val.is_infinite() {
+            self.buf.extend_from_slice(b"null");
+        } else if val == 0.0 && val.is_sign_negative() {
+            self.buf.extend_from_slice(b"-0.0");
+        } else {
+            let s = self.zmij_buf.format_finite(val);
+            write_float_bytes(s, &mut self.buf);
         }
-        if let Ok(f) = obj.extract::<f64>() {
-            let val = f as f32;
-            if val.is_nan() || val.is_infinite() {
-                self.buf.extend_from_slice(b"null");
-            } else if val == 0.0 && val.is_sign_negative() {
-                self.buf.extend_from_slice(b"-0.0");
-            } else {
-                let s = self.zmij_buf.format_finite(val);
-                write_float_bytes(s, &mut self.buf);
-            }
-            return Ok(());
-        }
-        self.serialize(obj)
+        Ok(())
     }
 
     /// Serializes a non-builtin object.
@@ -1003,9 +989,12 @@ impl<'py> Serializer<'py> {
                                     "f" => {
                                         if let Ok(dtype_name) = dtype.getattr("name") {
                                             if let Ok(name_str) = dtype_name.extract::<&str>() {
-                                                if name_str == "float32" {
+                                                if matches!(name_str, "float16" | "float32") {
                                                     if let Ok(tolist) = obj.call_method0("tolist") {
-                                                        return self.serialize_numpy_f32(&tolist);
+                                                        return self.serialize_numpy_list(
+                                                            &tolist,
+                                                            Self::serialize_numpy_f32,
+                                                        );
                                                     }
                                                 }
                                             }
@@ -1032,7 +1021,10 @@ impl<'py> Serializer<'py> {
                                             obj.call_method1("astype", ("datetime64[us]",))
                                         {
                                             if let Ok(tolist) = us_arr.call_method0("tolist") {
-                                                return self.serialize_numpy_datetime_list(&tolist);
+                                                return self.serialize_numpy_list(
+                                                    &tolist,
+                                                    Self::serialize_numpy_datetime,
+                                                );
                                             }
                                         }
                                     }
@@ -1083,23 +1075,11 @@ impl<'py> Serializer<'py> {
             }
             if let Ok(us_obj) = obj.call_method1("astype", ("datetime64[us]",)) {
                 if let Ok(item) = us_obj.call_method0("item") {
-                    if item.is_instance_of::<PyDate>() {
-                        return self.serialize(&item);
-                    }
-                    return cold_err("unrepresentable numpy.datetime64");
+                    return self.serialize_numpy_datetime(&item);
                 }
             }
-        } else if type_name == "float32" {
-            let val = obj.extract::<f32>()?;
-            if val.is_nan() || val.is_infinite() {
-                self.buf.extend_from_slice(b"null");
-            } else if val == 0.0 && val.is_sign_negative() {
-                self.buf.extend_from_slice(b"-0.0");
-            } else {
-                let s = self.zmij_buf.format_finite(val);
-                write_float_bytes(s, &mut self.buf);
-            }
-            return Ok(());
+        } else if type_name == "float16" || type_name == "float32" {
+            return self.serialize_numpy_f32(obj);
         } else if let Ok(item) = obj.call_method0("item") {
             return self.serialize(&item);
         }
@@ -1146,6 +1126,27 @@ impl<'py> Serializer<'py> {
             type_err
         })
     }
+}
+
+/// Returns the value of an enum member that is used as a dict key, and any other key as it is.
+///
+/// A value may itself be an enum member. The number of steps is limited because `value` can be
+/// any Python code, which might never reach an end.
+fn enum_key_value<'py>(key: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let mut key = key.clone();
+    for _ in 0..8 {
+        if key.is_none()
+            || key.is_instance_of::<PyInt>()
+            || key.is_instance_of::<PyFloat>()
+            || key.is_instance_of::<PyString>()
+            || !key.hasattr("_value_")?
+            || !key.hasattr("_name_")?
+        {
+            return Ok(key);
+        }
+        key = key.getattr("value")?;
+    }
+    cold_err("Dict key must be str")
 }
 
 /// Returns an owned snapshot of `dict`'s `(key, value)` pairs. `PyDict_Items` takes it atomically

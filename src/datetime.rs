@@ -166,7 +166,8 @@ fn write_datetime_tz<'py>(
                     .extract::<f64>()
                     .map_err(|e| PyTypeError::new_err(format!("Invalid tzinfo: {}", e)))?
                     as i64;
-                let total_mins = (total_seconds.abs() + 30) / 60;
+                // RFC 3339 has no hour 24, so 23:59 is the largest offset.
+                let total_mins = ((total_seconds.abs() + 30) / 60).min(23 * 60 + 59);
                 if total_mins == 0 {
                     if utc_z {
                         buf.push(b'Z');
