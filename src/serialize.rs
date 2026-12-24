@@ -512,12 +512,13 @@ impl<'py> Serializer<'py> {
             return Ok(Cow::Owned(s.to_str().unwrap_or("").to_owned()));
         }
         // The text of the other types needs no escapes, so it is what stands between the quotes.
-        let buf = core::mem::take(&mut self.buf);
+        let buf = core::mem::replace(&mut self.buf, Vec::with_capacity(40));
         let res = self.serialize_key(key);
-        let written = core::mem::replace(&mut self.buf, buf);
+        let mut written = core::mem::replace(&mut self.buf, buf);
         res?;
-        let written = String::from_utf8(written).unwrap_or_default();
-        Ok(Cow::Owned(written.trim_matches('"').to_owned()))
+        written.pop();
+        written.remove(0);
+        Ok(Cow::Owned(String::from_utf8(written).unwrap_or_default()))
     }
 
     fn serialize_key(&mut self, k: &Bound<'py, PyAny>) -> PyResult<()> {
@@ -1134,8 +1135,11 @@ impl<'py> Serializer<'py> {
 /// any Python code, which might never reach an end.
 fn enum_key_value<'py>(key: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let mut key = key.clone();
+    let plain_metaclass = key.py().get_type::<PyType>();
     for _ in 0..8 {
-        if key.is_none()
+        // Enum classes have a metaclass of their own. Comparing it first keeps the slow, failing
+        // attribute lookups away from keys such as dates and UUIDs.
+        if key.get_type().get_type().is(&plain_metaclass)
             || key.is_instance_of::<PyInt>()
             || key.is_instance_of::<PyFloat>()
             || key.is_instance_of::<PyString>()

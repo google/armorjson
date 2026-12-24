@@ -705,8 +705,8 @@ class OrjsonCompatibilityTest(unittest.TestCase):
       orjson.dumps({Key.TUPLE: 1}, option=orjson.OPT_NON_STR_KEYS)
 
   def test_enum_key_whose_value_never_ends(self):
-    class Endless:
-      _name_ = _value_ = "x"
+    class Endless(enum.Enum):
+      ONE = 1
 
       @property
       def value(self):
@@ -714,7 +714,9 @@ class OrjsonCompatibilityTest(unittest.TestCase):
 
     for option in (0, orjson.OPT_SORT_KEYS):
       with self.assertRaises(orjson.JSONEncodeError):
-        orjson.dumps({Endless(): 1}, option=orjson.OPT_NON_STR_KEYS | option)
+        orjson.dumps(
+            {Endless.ONE: 1}, option=orjson.OPT_NON_STR_KEYS | option
+        )
 
   def test_non_str_keys_sort_by_what_is_written(self):
     class Text(str):
