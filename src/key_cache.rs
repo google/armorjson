@@ -69,7 +69,10 @@ pub struct KeyCache<'a, 'py> {
 
 impl<'a, 'py> KeyCache<'a, 'py> {
     pub fn new(document_len: usize) -> Self {
-        Self { tables: None, document_len }
+        Self {
+            tables: None,
+            document_len,
+        }
     }
 
     /// Returns the `str` for the key whose raw bytes are `key`, creating and caching it on a

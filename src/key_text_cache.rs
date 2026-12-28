@@ -48,7 +48,10 @@ pub struct KeyTextCache<'py> {
 
 impl<'py> KeyTextCache<'py> {
     pub fn new() -> Self {
-        Self { slots: Vec::new(), writes: 0 }
+        Self {
+            slots: Vec::new(),
+            writes: 0,
+        }
     }
 
     #[inline(always)]
@@ -79,7 +82,12 @@ impl<'py> KeyTextCache<'py> {
                 return;
             }
             self.slots = (0..SLOTS)
-                .map(|_| Slot { key: None, seen: 0, len: 0, text: [0; MAX_TEXT] })
+                .map(|_| Slot {
+                    key: None,
+                    seen: 0,
+                    len: 0,
+                    text: [0; MAX_TEXT],
+                })
                 .collect();
         }
         let slot = &mut self.slots[Self::slot_index(key)];

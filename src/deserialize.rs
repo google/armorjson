@@ -584,7 +584,11 @@ where
                 Err(_) => self.err("invalid float", start),
             }
         } else if !overflow_i64 {
-            let val = if is_neg { (acc as i64).wrapping_neg() } else { acc as i64 };
+            let val = if is_neg {
+                (acc as i64).wrapping_neg()
+            } else {
+                acc as i64
+            };
             Ok(PyInt::new(self.py, val).into_any())
         } else if let Some(i) = atoi::atoi::<i64>(&self.bytes[start..self.pos]) {
             Ok(PyInt::new(self.py, i).into_any())
