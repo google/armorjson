@@ -27,7 +27,8 @@ This project follows
 
 1. Fork the repository and create a branch from `main`.
 2. Make your changes, keeping `#![forbid(unsafe_code)]` intact.
-3. Run tests (`pytest`) and formatting (`cargo fmt --check`) before opening a
+3. Run tests (`pytest`), formatting (`cargo fmt --check`) and lints
+   (`cargo clippy --all-targets -- -D warnings`) before opening a
    pull request.
 4. Open a pull request against `main`. All submissions, including submissions by
    project members, require review.
