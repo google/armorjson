@@ -795,12 +795,8 @@ impl<'py> Serializer<'py> {
         }
 
         // 4. Dataclass
-        if (self.opts & OPT_SERIALIZE_DATACLASS != 0 || self.opts & OPT_PASSTHROUGH_DATACLASS == 0)
-            && obj.hasattr("__dataclass_fields__")?
-        {
-            if self.opts & OPT_PASSTHROUGH_DATACLASS == 0 {
-                return Ok(OtherNext::Dataclass);
-            }
+        if self.opts & OPT_PASSTHROUGH_DATACLASS == 0 && obj.hasattr("__dataclass_fields__")? {
+            return Ok(OtherNext::Dataclass);
         }
 
         // 5. UUID
@@ -1214,7 +1210,7 @@ pub fn serialize<'py>(
         8192
     };
     let mut serializer =
-        Serializer::with_capacity(py, opts, default.map(|d| d.clone()), initial_cap);
+        Serializer::with_capacity(py, opts, default.cloned(), initial_cap);
     if let Err(err) = serializer.serialize(obj) {
         if !serializer.restart {
             return Err(err);

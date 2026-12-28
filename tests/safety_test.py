@@ -145,16 +145,16 @@ class SafetyTest(unittest.TestCase):
         {"request_payload": values},
         separators=(",", ":"),
     ).encode("ascii")
-    self.assertLen(payload, 8119)
+    self.assertEqual(len(payload), 8119)
     result = orjson.dumps(orjson.loads(payload))
     self.assertEqual(result, payload)
 
   def test_vuln2_heap_overflow_closing_nested_arrays(self):
     chain = b"[" * 252 + b"0" + b"]" * 252
     payload = b'{"request_payload":[' + b",".join([chain] * 8) + b"]}"
-    self.assertLen(payload, 4069)
+    self.assertEqual(len(payload), 4069)
     result = orjson.dumps(orjson.loads(payload))
-    self.assertLen(result, 4069)
+    self.assertEqual(len(result), 4069)
 
   def test_vuln3_key_cache_collision_and_poisoning(self):
     policy_field = "api_key_upload_not_allowed"
@@ -183,7 +183,7 @@ class SafetyTest(unittest.TestCase):
       member = b'"' + b"a" * key_length + b'":0'
       payload = b"{" + (member + b",") * (duplicates - 1) + member + b"}"
       res = orjson.loads(payload)
-      self.assertLen(res, 1)
+      self.assertEqual(len(res), 1)
       self.assertEqual(res["a" * key_length], 0)
 
   def test_vuln5_serialized_outputs_backing_allocations(self):
@@ -191,7 +191,7 @@ class SafetyTest(unittest.TestCase):
     request = b"[" + b"null," * (count - 1) + b"null]"
     records = orjson.loads(request)
     outputs = [orjson.dumps(record) for record in records]
-    self.assertLen(outputs, count)
+    self.assertEqual(len(outputs), count)
     for out in outputs:
       self.assertEqual(out, b"null")
 
@@ -200,19 +200,19 @@ class SafetyTest(unittest.TestCase):
     member = b'"":0'
     payload = b"{" + (member + b",") * (count - 1) + member + b"}"
     actual = orjson.loads(payload)
-    self.assertLen(actual, 1)
+    self.assertEqual(len(actual), 1)
     self.assertEqual(actual[""], 0)
 
   def test_vuln7_valid_json_whitespace_not_rejected_as_oom(self):
     payload1 = b'{  "items":[' + b"0," * 936 + b"0]}"
-    self.assertLen(payload1, 1887)
+    self.assertEqual(len(payload1), 1887)
     res1 = orjson.loads(payload1)
-    self.assertLen(res1["items"], 937)
+    self.assertEqual(len(res1["items"]), 937)
 
     payload2 = b"[  " + b"0," * 938 + b"0]"
-    self.assertLen(payload2, 1881)
+    self.assertEqual(len(payload2), 1881)
     res2 = orjson.loads(payload2)
-    self.assertLen(res2, 939)
+    self.assertEqual(len(res2), 939)
 
   def test_deep_nesting_limits(self):
     # Deserializer recursion limit (1024)
@@ -506,7 +506,7 @@ class SafetyTest(unittest.TestCase):
     d = {f"k_{i}": i for i in range(10_000)}
     data = orjson.dumps(d)
     loaded = orjson.loads(data)
-    self.assertLen(loaded, 10_000)
+    self.assertEqual(len(loaded), 10_000)
     self.assertEqual(loaded["k_9999"], 9999)
 
   def test_no_default_attribute_access_frees_parent_list(self):

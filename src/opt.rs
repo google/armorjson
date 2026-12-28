@@ -37,7 +37,6 @@ pub const OPT_PASSTHROUGH_SUBCLASS: Opt = PASSTHROUGH_SUBCLASS;
 pub const OPT_PASSTHROUGH_DATETIME: Opt = PASSTHROUGH_DATETIME;
 pub const OPT_APPEND_NEWLINE: Opt = APPEND_NEWLINE;
 pub const OPT_PASSTHROUGH_DATACLASS: Opt = PASSTHROUGH_DATACLASS;
-pub const OPT_SERIALIZE_DATACLASS: Opt = SERIALIZE_DATACLASS;
 #[allow(dead_code, reason = "UUIDs are always serialized; kept for parity with upstream orjson")]
 pub const OPT_SERIALIZE_UUID: Opt = SERIALIZE_UUID;
 
