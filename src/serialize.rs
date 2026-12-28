@@ -457,7 +457,10 @@ impl<'py> Serializer<'py> {
     #[inline(never)]
     fn serialize_frozendict_sorted(&mut self, obj: &Bound<'py, PyAny>) -> PyResult<()> {
         let pairs = frozendict_pairs(self.py, obj)?;
-        if self.fast && pairs.iter().any(|(key, _)| exact::<PyString>(key.as_borrowed()).is_none())
+        if self.fast
+            && pairs
+                .iter()
+                .any(|(key, _)| exact::<PyString>(key.as_borrowed()).is_none())
         {
             return self.restart();
         }
@@ -469,8 +472,10 @@ impl<'py> Serializer<'py> {
         &mut self,
         pairs: &[(Bound<'py, PyAny>, Bound<'py, PyAny>)],
     ) -> PyResult<()> {
-        let sort_keys =
-            pairs.iter().map(|(key, _)| self.key_to_cow(key)).collect::<PyResult<Vec<_>>>()?;
+        let sort_keys = pairs
+            .iter()
+            .map(|(key, _)| self.key_to_cow(key))
+            .collect::<PyResult<Vec<_>>>()?;
         let mut order: Vec<usize> = (0..pairs.len()).collect();
         order.sort_unstable_by(|&a, &b| sort_keys[a].cmp(&sort_keys[b]));
 
@@ -1198,7 +1203,10 @@ pub fn serialize<'py>(
     let initial_cap = if let Some(dict) = exact::<PyDict>(obj.as_borrowed()) {
         dict.len().saturating_mul(64).clamp(1024, 2 * 1024 * 1024)
     } else if obj.get_type_ptr() == frozendict_type_ptr(py) {
-        obj.len().unwrap_or(0).saturating_mul(64).clamp(1024, 2 * 1024 * 1024)
+        obj.len()
+            .unwrap_or(0)
+            .saturating_mul(64)
+            .clamp(1024, 2 * 1024 * 1024)
     } else if let Some(list) = exact::<PyList>(obj.as_borrowed()) {
         list.len().saturating_mul(32).clamp(1024, 2 * 1024 * 1024)
     } else if let Some(s) = exact::<PyString>(obj.as_borrowed()) {
@@ -1209,8 +1217,7 @@ pub fn serialize<'py>(
     } else {
         8192
     };
-    let mut serializer =
-        Serializer::with_capacity(py, opts, default.cloned(), initial_cap);
+    let mut serializer = Serializer::with_capacity(py, opts, default.cloned(), initial_cap);
     if let Err(err) = serializer.serialize(obj) {
         if !serializer.restart {
             return Err(err);

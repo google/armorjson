@@ -63,7 +63,9 @@ pub fn write_time<'py>(
 ) -> PyResult<()> {
     if let Some(tz) = time.get_tzinfo() {
         if !tz.is_none() {
-            return Err(PyTypeError::new_err("datetime.time with tzinfo is not supported"));
+            return Err(PyTypeError::new_err(
+                "datetime.time with tzinfo is not supported",
+            ));
         }
     }
     write_2d(time.get_hour(), buf);
